@@ -1,0 +1,63 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      RECS_ML_BASE_URL: "http://fake-ml:8001"
+      RECS_ML_MODEL: "gpt-oss-20b"
+      RECS_CB_STATE_STORE: "in_memory"   # switch to "redis" for shared CB state
+      RECS_REDIS_URL: "redis://redis:6379/0"
+      # "in_memory" (default) needs nothing else and matches the ТЗ demo data;
+      # "postgres" is the production backend — see README "Production" section
+      # for the one-time seed step required before it serves anything but
+      # Tier 3 static defaults.
+      RECS_REPO_BACKEND: "${RECS_REPO_BACKEND:-in_memory}"
+      RECS_POSTGRES_DSN: "postgresql://recs:recs@postgres:5432/recs"
+      RECS_LOG_LEVEL: "INFO"
+      RECS_LOG_JSON: "true"              # structured logs for prod-like containers
+    depends_on:
+      fake-ml:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # local stand-in for the gpt-oss-20b serving endpoint (OpenAI-compatible).
+  # Change FAKE_ML_PROFILE to demo degradation scenarios, e.g.:
+  #   FAKE_ML_PROFILE=error docker compose up -d --force-recreate fake-ml
+  fake-ml:
+    build: .
+    command: uvicorn fake_ml.app:app --host 0.0.0.0 --port 8001
+    ports:
+      - "8001:8001"
+    environment:
+      FAKE_ML_PROFILE: "${FAKE_ML_PROFILE:-healthy}"
+
+  # infra for the production-grade backends (profiles/history in PG, shared
+  # CB state and views in Redis). The default RECS_REPO_BACKEND=in_memory
+  # doesn't touch postgres at all; it's started anyway since it's cheap and
+  # lets you switch with just `RECS_REPO_BACKEND=postgres docker compose up`
+  # (after seeding — see README).
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: recs
+      POSTGRES_PASSWORD: recs
+      POSTGRES_DB: recs
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U recs -d recs"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
